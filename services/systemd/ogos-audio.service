@@ -1,0 +1,268 @@
+# =============================================================================
+# OpenGame OS — Audio Service
+# File: /etc/systemd/system/ogos-audio.service
+#
+# Manages the complete audio stack for OpenGame OS:
+#   1. PipeWire        — the multimedia server (replaces PulseAudio + JACK)
+#   2. pipewire-pulse  — PulseAudio API compatibility daemon
+#   3. WirePlumber     — session manager (device routing, policy enforcement)
+#
+# Architecture note:
+#   All three processes run as the gaming user (UID 1000), communicating via
+#   Unix sockets in /run/user/1000/. This is the standard PipeWire deployment
+#   model: no system-level audio daemon, no shared state across users.
+#
+# Why a custom service instead of the upstream user.service units?
+#   The upstream PipeWire ships as user-level systemd units
+#   (pipewire.service, pipewire-pulse.service, wireplumber.service in
+#   ~/.config/systemd/user/). OpenGame OS elevates these to system-level
+#   services for two reasons:
+#
+#   1. We start audio before the user session (pre-warming the sound server
+#      so the first game frame doesn't wait for PipeWire initialisation).
+#   2. We can apply system-level resource controls (RT priority, cgroup
+#      placement, memory locking) that user services cannot easily use.
+#
+# This service uses Type=forking + the PIDFile trick to track all three
+# child processes as a unit. WirePlumber is launched last because it
+# connects to PipeWire and must not start before PipeWire is ready.
+#
+# Alternatively, the three can be split into separate services with
+# explicit After=/BindsTo= ordering. This file uses a wrapper approach
+# for simplicity and atomic restart.
+#
+# Dependencies:
+#   - PipeWire >= 0.3.68
+#   - WirePlumber >= 0.4.12
+#   - User 'gamer' exists (UID 1000)
+#   - /run/user/1000 exists (created by ogos-init.sh or systemd-logind)
+#
+# Installation:
+#   sudo cp ogos-audio.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable ogos-audio.service
+# =============================================================================
+
+[Unit]
+Description=OpenGame OS Audio Stack (PipeWire + WirePlumber)
+Documentation=https://pipewire.org https://github.com/opengame-os/opengame-os/wiki/Audio
+
+# -------------------------------------------------------------------------
+# Ordering
+# -------------------------------------------------------------------------
+# We must start after D-Bus (PipeWire uses D-Bus for device reservation)
+# and after udev has settled (so ALSA card nodes exist before PipeWire tries
+# to open them).
+After=dbus.service
+After=dbus.socket
+After=systemd-udevd.service
+After=local-fs.target
+
+# Audio devices need to be present. udev settle is handled by systemd-udevd.
+After=sound.target
+
+# We start before the game session — audio must be ready before
+# the compositor launches, so the first game can open audio immediately.
+Before=ogos-game-session.service
+Before=ogos-core.target
+
+# -------------------------------------------------------------------------
+# Requirements
+# -------------------------------------------------------------------------
+Requires=dbus.socket
+
+# -------------------------------------------------------------------------
+# Behaviour on failure
+# -------------------------------------------------------------------------
+# If this service fails, the game session should still start (with silent audio).
+# The game session will use PipeWire's null sink fallback.
+# We do NOT mark this as Required by the game session unit.
+
+[Service]
+# -------------------------------------------------------------------------
+# Identity
+# -------------------------------------------------------------------------
+User=gamer
+Group=gamer
+SupplementaryGroups=audio video
+
+# -------------------------------------------------------------------------
+# Service type
+# -------------------------------------------------------------------------
+# "notify" — PipeWire will call sd_notify(READY=1) once it has opened
+# all ALSA devices and the native socket is listening. WirePlumber is
+# launched by ExecStartPost once PipeWire is ready.
+#
+# We use "simple" here because PipeWire's sd_notify support depends on
+# compile-time options. Use "notify" if your PipeWire build supports it.
+Type=simple
+
+# -------------------------------------------------------------------------
+# Runtime directory
+# -------------------------------------------------------------------------
+RuntimeDirectory=user/1000
+RuntimeDirectoryMode=0700
+# PipeWire sockets live here:
+#   /run/user/1000/pipewire-0       (native PipeWire socket)
+#   /run/user/1000/pulse/native     (PulseAudio compat socket)
+
+# -------------------------------------------------------------------------
+# Environment
+# -------------------------------------------------------------------------
+Environment="XDG_RUNTIME_DIR=/run/user/1000"
+Environment="HOME=/home/gamer"
+Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
+
+# PipeWire configuration directory override
+Environment="PIPEWIRE_CONFIG_FILE=/etc/pipewire/pipewire.conf"
+
+# WirePlumber configuration directory override
+Environment="WIREPLUMBER_CONFIG_FILE=/etc/wireplumber/wireplumber.conf"
+
+# Disable the media session daemon (we use WirePlumber instead)
+Environment="PIPEWIRE_MEDIA_SESSION_DISABLE=1"
+
+# Enable real-time kit (rtkit) for non-root RT scheduling.
+# PipeWire talks to rtkit to get SCHED_FIFO for its data loops.
+Environment="PIPEWIRE_RTPRIO=88"
+Environment="PIPEWIRE_LATENCY=256/48000"
+
+# PipeWire debug level (0=none, 1=error, 2=warn, 3=info, 4=debug, 5=trace)
+# Keep at 2 in production; increase for debugging.
+Environment="PIPEWIRE_LOG_LEVEL=2"
+
+# WirePlumber log level
+Environment="G_MESSAGES_DEBUG="
+Environment="WIREPLUMBER_DEBUG=W"
+
+# Suppress ALSA error spam in journald
+Environment="ALSA_CARD=default"
+
+# Load per-machine audio overrides if they exist
+EnvironmentFile=-/etc/ogos/audio.env
+
+# -------------------------------------------------------------------------
+# Launch sequence
+#
+# We launch PipeWire first, then wait for it to be ready, then launch
+# pipewire-pulse and wireplumber in parallel (they both connect to PipeWire).
+# -------------------------------------------------------------------------
+
+# Stage 1: Start PipeWire server
+ExecStart=/usr/bin/pipewire
+
+# Stage 2: Start the PulseAudio compatibility daemon (connects to PipeWire)
+ExecStartPost=/bin/bash -c '\
+    sleep 0.5; \
+    /usr/bin/pipewire-pulse & \
+    echo "pipewire-pulse started (pid: $!)"'
+
+# Stage 3: Start WirePlumber session manager (connects to PipeWire)
+ExecStartPost=/bin/bash -c '\
+    sleep 0.8; \
+    /usr/bin/wireplumber & \
+    echo "wireplumber started (pid: $!)"'
+
+# Stage 4: Verify the audio stack is functional by listing PipeWire objects.
+# If pw-cli can list objects, the server is up and responding.
+ExecStartPost=/bin/bash -c '\
+    sleep 1.5; \
+    if /usr/bin/pw-cli info all > /dev/null 2>&1; then \
+        echo "ogos-audio: PipeWire server is responsive"; \
+    else \
+        echo "ogos-audio: WARNING — PipeWire not responding after 1.5s"; \
+    fi'
+
+# On stop: clean up PipeWire sockets to prevent stale socket errors on restart
+ExecStopPost=/bin/bash -c '\
+    rm -f /run/user/1000/pipewire-0 \
+          /run/user/1000/pipewire-0.lock \
+          /run/user/1000/pulse/native \
+          /run/user/1000/pulse/pid 2>/dev/null; \
+    echo "ogos-audio: sockets cleaned up"'
+
+# -------------------------------------------------------------------------
+# Restart policy
+# -------------------------------------------------------------------------
+# Audio should always be running. Restart immediately on failure.
+Restart=on-failure
+RestartSec=2s
+StartLimitInterval=30s
+StartLimitBurst=5
+
+# -------------------------------------------------------------------------
+# Resource limits
+# -------------------------------------------------------------------------
+# PipeWire's data loop threads need real-time scheduling.
+# The actual SCHED_FIFO promotion is done by rtkit-daemon based on
+# the rt.prio setting in pipewire.conf. These limits define the ceiling.
+
+# Allow RT scheduling for PipeWire threads
+# (LimitRTPRIO=88 matches rt.prio in pipewire.conf)
+LimitRTPRIO=88
+# No RT CPU time limit — trust our sysctl kernel.sched_rt_runtime_us setting
+LimitRTTIME=infinity
+# Allow nice() to negative values for audio threads
+AmbientCapabilities=CAP_SYS_NICE
+
+# Lock audio buffers in RAM (avoids page faults during audio processing)
+# PipeWire + ALSA buffers — 512 MiB ceiling
+LimitMEMLOCK=512M
+
+# PipeWire opens one fd per ALSA period buffer, plus control fds
+LimitNOFILE=65536
+
+# Memory reservation — PipeWire's memory use is modest (< 100 MiB typically)
+MemoryMin=64M
+# Hard cap; if exceeded, OOM kills PipeWire and it restarts via Restart=on-failure
+MemoryMax=512M
+# Slightly above default (100), below game session (200)
+CPUWeight=150
+
+# -------------------------------------------------------------------------
+# Security
+# -------------------------------------------------------------------------
+# PipeWire needs access to /dev/snd/* (ALSA), /dev/shm (shared memory),
+# and optionally /dev/dsp (OSS compatibility).
+# PipeWire needs real ALSA + hardware devices — do NOT use PrivateDevices=yes
+PrivateDevices=no
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/run/user/1000 /dev/shm /tmp
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+# PipeWire promotes its OWN threads to RT via rtkit — must not restrict realtime
+RestrictRealtime=no
+NoNewPrivileges=yes
+
+# Allow PipeWire to create shared memory regions for zero-copy audio
+SystemCallFilter=@system-service memfd_create
+SystemCallErrorNumber=EPERM
+
+# -------------------------------------------------------------------------
+# Cgroup placement
+# -------------------------------------------------------------------------
+# Audio belongs in system.slice — it's a system service, not a game.
+# This ensures the OOM killer won't sacrifice audio to free game memory.
+Slice=system.slice
+
+# -------------------------------------------------------------------------
+# Watchdog
+# -------------------------------------------------------------------------
+# If PipeWire stops responding, restart it before a game notices the audio gap.
+WatchdogSec=10s
+
+# -------------------------------------------------------------------------
+# Journal
+# -------------------------------------------------------------------------
+SyslogIdentifier=ogos-audio
+SyslogFacility=daemon
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=ogos-core.target
+WantedBy=multi-user.target

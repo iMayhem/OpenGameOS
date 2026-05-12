@@ -1,0 +1,33 @@
+/* OpenGame OS — polkit rules
+ * Installed as: /usr/share/polkit-1/rules.d/10-ogos.rules
+ *
+ * Requires polkit 0.106+ (JavaScript rules engine).
+ *
+ * Grants any member of the "ogos" group — or any active, local session —
+ * the right to execute ogos-system-helper via pkexec WITHOUT a password
+ * prompt.  The helper itself validates every argument before touching any
+ * sysfs path, so the attack surface here is intentionally narrow.
+ */
+
+polkit.addRule(function(action, subject) {
+
+    // Only intercept pkexec executions of our specific helper binary.
+    if (action.id !== "org.freedesktop.policykit.exec" ||
+        action.lookup("program") !== "/usr/local/bin/ogos-system-helper") {
+        return polkit.Result.NOT_HANDLED;
+    }
+
+    // Grant without password if the user belongs to the "ogos" group …
+    if (subject.isInGroup("ogos")) {
+        return polkit.Result.YES;
+    }
+
+    // … or if they are at an active, local (physical) session.
+    // This covers the typical single-user gaming console scenario where
+    // the logged-in player may not yet be in the ogos group.
+    if (subject.active && subject.local) {
+        return polkit.Result.YES;
+    }
+
+    return polkit.Result.NOT_HANDLED;
+});

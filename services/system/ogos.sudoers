@@ -1,0 +1,13 @@
+# OpenGame OS — sudoers drop-in
+# Installed as: /etc/sudoers.d/ogos
+#
+# Allows any member of the "ogos" group to run the privileged system helper
+# as root WITHOUT a password prompt, and ONLY that specific binary.
+#
+# The helper validates all inputs itself; no other paths or commands are
+# exposed through this rule.
+#
+# IMPORTANT: this file must pass `visudo -c` before being activated.
+#            The install-helper.sh script does this automatically.
+
+%ogos ALL=(root) NOPASSWD: /usr/local/bin/ogos-system-helper

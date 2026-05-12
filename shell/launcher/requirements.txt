@@ -1,0 +1,28 @@
+# OpenGame OS Launcher — Python dependencies
+# Install with:  pip install -r requirements.txt
+
+# ── Core UI framework ─────────────────────────────────────────────────────────
+# Pygame Community Edition (pygame-ce) is preferred — it is a maintained fork
+# of pygame with SDL2 and better controller support.
+# If you want the original pygame, replace with: pygame>=2.5.0
+pygame-ce>=2.4.0
+
+# ── Utility / data ────────────────────────────────────────────────────────────
+# Standard library only — no extra packages needed for core functionality.
+# The following are optional but recommended for extended features:
+
+# psutil — more portable CPU/memory stats (fallback when /proc is unavailable,
+# e.g. when developing on macOS or Windows)
+psutil>=5.9.0
+
+# Pillow — better image handling (WEBP covers, AVIF, thumbnail generation)
+Pillow>=10.0.0
+
+# requests — for fetching game metadata / cover art from SteamGridDB or IGDB
+requests>=2.31.0
+
+# ── Development / testing only ────────────────────────────────────────────────
+# Uncomment to install dev tools:
+# pytest>=7.4.0
+# black>=23.0.0
+# mypy>=1.5.0

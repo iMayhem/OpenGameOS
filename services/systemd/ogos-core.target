@@ -1,0 +1,110 @@
+# =============================================================================
+# OpenGame OS — Core Gaming Target
+# File: /etc/systemd/system/ogos-core.target
+#
+# This target represents the state where all fundamental gaming OS services
+# are up and ready. It is the synchronisation point that ogos-game-session.service
+# waits on before launching the compositor and game shell.
+#
+# Dependency graph (→ means "requires / wants before"):
+#
+#   sysinit.target
+#       → basic.target
+#           → network.target
+#           → dbus.socket + dbus.service
+#           → ogos-core.target
+#               → ogos-audio.service      (PipeWire + WirePlumber)
+#               → NetworkManager.service  (networking)
+#               → systemd-udevd.service   (device manager + gamepad rules)
+#               → systemd-logind.service  (seat management + uaccess)
+#               → bluetooth.service       (for wireless controllers)
+#           ↓
+#           ogos-game-session.service     (Wayland compositor + game launcher)
+#
+# Installation:
+#   sudo cp ogos-core.target /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable ogos-core.target
+#   sudo systemctl enable ogos-game-session.service
+#
+# To set as the default boot target (replaces graphical.target):
+#   sudo systemctl set-default ogos-core.target
+#
+# Verify the dependency graph:
+#   systemctl list-dependencies ogos-core.target
+# =============================================================================
+
+[Unit]
+Description=OpenGame OS Core Gaming Services
+Documentation=https://github.com/opengame-os/opengame-os/wiki/Services
+
+# -------------------------------------------------------------------------
+# Ordering
+# -------------------------------------------------------------------------
+# We must come after the system initialisation basics.
+After=sysinit.target
+After=basic.target
+After=network.target
+After=dbus.socket
+After=dbus.service
+After=systemd-udevd.service
+After=systemd-logind.service
+
+# We explicitly order after local filesystem mounts because our services
+# read configs from /etc and write state to /var.
+After=local-fs.target
+After=remote-fs.target
+
+# -------------------------------------------------------------------------
+# Requirements
+# -------------------------------------------------------------------------
+# These are hard requirements — if any fail, this target fails.
+Requires=dbus.socket
+Requires=systemd-udevd.service
+Requires=systemd-logind.service
+
+# -------------------------------------------------------------------------
+# Soft dependencies (Wants)
+# If these fail, we continue — the session degrades gracefully.
+# -------------------------------------------------------------------------
+# Audio — PipeWire + WirePlumber (via ogos-audio.service)
+Wants=ogos-audio.service
+
+# Network — for online gaming, game library sync, downloads
+Wants=NetworkManager.service
+Wants=systemd-resolved.service
+
+# Bluetooth — for wireless controllers and headsets
+Wants=bluetooth.service
+
+# Time sync — some game DRM and matchmaking require correct system time
+Wants=systemd-timesyncd.service
+
+# Entropy — needed for fast crypto (TLS to game backends); modern kernels
+# have a fast CSPRNG but getrandom() blocks until the pool is initialised
+Wants=systemd-random-seed.service
+
+# Fstab / extra mounts (game library drives, NAS shares)
+Wants=local-fs.target
+
+# -------------------------------------------------------------------------
+# Conflict / isolation
+# -------------------------------------------------------------------------
+# Explicitly do NOT pull in full graphical.target or multi-user.target.
+# We are a gaming-only target; we don't need login managers (GDM, SDDM),
+# desktop environments, or server services.
+Conflicts=rescue.service
+Conflicts=rescue.target
+Conflicts=emergency.target
+Conflicts=emergency.service
+
+# -------------------------------------------------------------------------
+# Target metadata
+# -------------------------------------------------------------------------
+# This is a "oneshot" style target — no process runs under it; it just
+# coordinates dependencies.
+[Install]
+# Set as the default target to boot straight into the gaming environment.
+# This replaces the traditional graphical.target.
+Alias=default.target
+WantedBy=multi-user.target

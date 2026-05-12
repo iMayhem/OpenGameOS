@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# OpenGame OS Privileged System Helper
+# Installed as: /usr/local/bin/ogos-system-helper
+# Called via pkexec or sudo for hardware-level changes.
+#
+# Usage: ogos-system-helper <command> [args...]
+#
+# Commands:
+#   cpu-governor <governor>   Set CPU scaling governor on all cores.
+#                             Allowed: performance powersave schedutil ondemand
+#   gpu-profile <profile>     Set AMD GPU DPM power level.
+#                             Allowed: auto high low
+#   backlight <percent>       Set display backlight brightness (0-100).
+#   gpu-tdp <watts>           Set NVIDIA TDP via nvidia-smi (if available).
+#
+# Exit codes: 0 = success, 1 = failure.
+# Stdout:     "OK: ..."    on success
+#             "ERROR: ..." on failure
+
+set -euo pipefail
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+die() {
+    echo "ERROR: $*" >&2
+    exit 1
+}
+
+require_arg() {
+    local name="$1" value="$2"
+    [[ -n "$value" ]] || die "missing argument: $name"
+}
+
+# ---------------------------------------------------------------------------
+# Dispatch
+# ---------------------------------------------------------------------------
+
+COMMAND="${1:-}"
+[[ -n "$COMMAND" ]] || die "no command given. Usage: ogos-system-helper <command> [args...]"
+
+case "$COMMAND" in
+
+  # -------------------------------------------------------------------------
+  cpu-governor)
+    GOV="${2:-}"
+    require_arg "governor" "$GOV"
+
+    ALLOWED="performance powersave schedutil ondemand"
+    [[ " $ALLOWED " =~ " $GOV " ]] \
+        || die "invalid governor '$GOV'. Allowed: $ALLOWED"
+
+    APPLIED=0
+    FAILED=0
+    for path in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_governor; do
+        [[ -w "$path" ]] || continue
+        if echo "$GOV" > "$path" 2>/dev/null; then
+            (( APPLIED++ )) || true
+        else
+            (( FAILED++ )) || true
+        fi
+    done
+
+    if (( APPLIED == 0 && FAILED == 0 )); then
+        echo "OK: CPU governor — no cpufreq paths found (kernel may not expose them)"
+    elif (( FAILED > 0 )); then
+        die "CPU governor set on $APPLIED cores, but $FAILED cores failed"
+    else
+        echo "OK: CPU governor set to '$GOV' on $APPLIED core(s)"
+    fi
+    ;;
+
+  # -------------------------------------------------------------------------
+  gpu-profile)
+    PROFILE="${2:-}"
+    require_arg "profile" "$PROFILE"
+
+    ALLOWED="auto high low"
+    [[ " $ALLOWED " =~ " $PROFILE " ]] \
+        || die "invalid GPU profile '$PROFILE'. Allowed: $ALLOWED"
+
+    APPLIED=0
+    FAILED=0
+    for path in /sys/class/drm/card*/device/power_dpm_force_performance_level; do
+        [[ -e "$path" ]] || continue
+        if echo "$PROFILE" > "$path" 2>/dev/null; then
+            (( APPLIED++ )) || true
+        else
+            (( FAILED++ )) || true
+        fi
+    done
+
+    if (( APPLIED == 0 && FAILED == 0 )); then
+        echo "OK: GPU profile — no AMD DPM sysfs paths found (may not be AMD GPU)"
+    elif (( FAILED > 0 )); then
+        die "GPU profile set on $APPLIED device(s), but $FAILED device(s) failed"
+    else
+        echo "OK: GPU power profile set to '$PROFILE' on $APPLIED device(s)"
+    fi
+    ;;
+
+  # -------------------------------------------------------------------------
+  backlight)
+    PERCENT="${2:-}"
+    require_arg "percent" "$PERCENT"
+
+    # Validate: must be an integer 0-100
+    [[ "$PERCENT" =~ ^[0-9]+$ ]] \
+        || die "backlight percent must be an integer, got: '$PERCENT'"
+    (( PERCENT >= 0 && PERCENT <= 100 )) \
+        || die "backlight percent out of range (0-100): $PERCENT"
+
+    # Find the first usable backlight sysfs entry
+    BACKLIGHT_DIR=""
+    for dir in /sys/class/backlight/*/; do
+        [[ -f "${dir}max_brightness" && -w "${dir}brightness" ]] || continue
+        BACKLIGHT_DIR="$dir"
+        break
+    done
+
+    if [[ -z "$BACKLIGHT_DIR" ]]; then
+        die "no writable backlight sysfs entry found under /sys/class/backlight/"
+    fi
+
+    MAX=$(cat "${BACKLIGHT_DIR}max_brightness")
+    # Compute: brightness = round( percent * max / 100 )
+    VALUE=$(( (PERCENT * MAX + 50) / 100 ))
+
+    echo "$VALUE" > "${BACKLIGHT_DIR}brightness" \
+        || die "failed to write to ${BACKLIGHT_DIR}brightness"
+
+    echo "OK: backlight set to ${PERCENT}% (raw $VALUE / $MAX) via $BACKLIGHT_DIR"
+    ;;
+
+  # -------------------------------------------------------------------------
+  gpu-tdp)
+    WATTS="${2:-}"
+    require_arg "watts" "$WATTS"
+
+    # Validate: positive integer, upper cap 500 W (safety guard)
+    [[ "$WATTS" =~ ^[0-9]+$ ]] \
+        || die "TDP watts must be a positive integer, got: '$WATTS'"
+    (( WATTS >= 1 && WATTS <= 500 )) \
+        || die "TDP watts out of range (1-500): $WATTS"
+
+    if ! command -v nvidia-smi &>/dev/null; then
+        die "nvidia-smi not found — GPU TDP control requires NVIDIA drivers"
+    fi
+
+    nvidia-smi -pl "$WATTS" \
+        || die "nvidia-smi -pl $WATTS failed (check NVIDIA driver / GPU model)"
+
+    echo "OK: NVIDIA TDP limit set to ${WATTS} W"
+    ;;
+
+  # -------------------------------------------------------------------------
+  *)
+    die "unknown command '$COMMAND'. Supported: cpu-governor, gpu-profile, backlight, gpu-tdp"
+    ;;
+
+esac
+
+exit 0

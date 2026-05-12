@@ -1,0 +1,285 @@
+# =============================================================================
+# OpenGame OS — Game Session Service
+# File: /etc/systemd/system/ogos-game-session.service
+#
+# Launches the Wayland compositor and game launcher shell as the unprivileged
+# game user. This is the primary service that a gamer sees — it IS the
+# game console experience.
+#
+# Lifecycle:
+#   Start  → wayland-session.sh → gamescope → game-shell (launcher UI)
+#   Running → gamer plays games
+#   Stop   → compositor exits → cleanup → service stops
+#   Crash  → systemd restarts after RestartSec (if within restart limits)
+#
+# Resource allocation:
+#   CPU: Elevated cgroup weight (game.slice gets 200/100 vs default 100).
+#   GPU: Inherited from gamer user's seat access via systemd-logind.
+#   RAM: No MemoryMax — games need all available RAM; OOM killer prefers
+#        lower-priority system services instead.
+#   IO:  IOWeight=200 — game data reads get twice the default IO priority.
+#
+# Installation:
+#   sudo cp ogos-game-session.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable ogos-game-session.service
+# =============================================================================
+
+[Unit]
+Description=OpenGame OS Game Session (Wayland Compositor + Game Launcher)
+Documentation=https://github.com/opengame-os/opengame-os/wiki/Session
+
+# -------------------------------------------------------------------------
+# Ordering — start after all core gaming services are up
+# -------------------------------------------------------------------------
+After=ogos-core.target
+After=ogos-audio.service
+After=systemd-logind.service
+After=systemd-udevd.service
+After=dbus.service
+After=network.target
+
+# If the audio service failed to start, the session still launches —
+# PipeWire will start a null sink fallback. Games won't be silent forever.
+Wants=ogos-audio.service
+Wants=ogos-core.target
+
+# -------------------------------------------------------------------------
+# Failure behaviour
+# -------------------------------------------------------------------------
+# If this service crashes, reboot into a recovery shell rather than
+# looping forever — a dead game session is worse than a brief reboot.
+# OnFailure=ogos-recovery.service
+
+# -------------------------------------------------------------------------
+# Conflicts
+# -------------------------------------------------------------------------
+# Only one game session at a time. Prevent accidental double-start.
+Conflicts=getty@tty1.service
+Conflicts=autovt@tty1.service
+
+[Service]
+# -------------------------------------------------------------------------
+# Service type
+# -------------------------------------------------------------------------
+# "simple" — ExecStart is the main process; the service is "up" the moment
+# it starts. We use PAMName to get a full login session (seat, XDG_RUNTIME_DIR,
+# cgroup placement, etc.) handled by systemd-logind.
+Type=simple
+
+# -------------------------------------------------------------------------
+# Identity — run as the gaming user, not root
+# -------------------------------------------------------------------------
+User=gamer
+Group=gamer
+
+# Supplementary groups the gamer user must be in:
+#   video  — /dev/dri/card*, /dev/dri/renderD* (GPU access)
+#   input  — /dev/input/event* (gamepad, keyboard, mouse)
+#   audio  — /dev/snd/* (ALSA node access, belt-and-suspenders with PipeWire)
+#   seat   — virtual seat management (optional, depends on distro)
+SupplementaryGroups=video input audio
+
+# -------------------------------------------------------------------------
+# PAM session — this is what gives us a real login session
+# -------------------------------------------------------------------------
+# PAMName triggers a full PAM login session, which causes systemd-logind
+# to associate the service with seat0. This is what grants uaccess to
+# DRM and input devices without running as root.
+PAMName=login
+
+# -------------------------------------------------------------------------
+# TTY / Console
+# -------------------------------------------------------------------------
+# The compositor takes over VT1 directly via DRM/KMS. We attach stdin
+# to the TTY so it can do VT switching.
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+# Keep the VT — we are using it for the compositor
+TTYVTDisallocate=no
+
+# Standard input comes from tty1; output goes to the session log.
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+
+# -------------------------------------------------------------------------
+# Environment
+# -------------------------------------------------------------------------
+# Base environment for the session.
+Environment="XDG_SESSION_TYPE=wayland"
+Environment="XDG_SESSION_CLASS=user"
+Environment="XDG_SEAT=seat0"
+Environment="XDG_VTNR=1"
+Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
+
+# Compositor choice (override with: systemctl edit ogos-game-session.service)
+Environment="OGOS_COMPOSITOR=gamescope"
+Environment="OGOS_GAME_USER=gamer"
+Environment="OGOS_GAME_UID=1000"
+Environment="OGOS_VT=1"
+
+# Display resolution and refresh rate.
+# These are defaults; gamescope will detect the actual monitor capabilities.
+Environment="OGOS_WIDTH=1920"
+Environment="OGOS_HEIGHT=1080"
+Environment="OGOS_REFRESH=60"
+
+# Performance tuning passed through to child processes
+Environment="MALLOC_MMAP_THRESHOLD_=131072"
+Environment="MALLOC_TRIM_THRESHOLD_=131072"
+
+# Load additional environment from a per-machine file (optional).
+# Create /etc/ogos/session.env with KEY=VALUE lines to override any of the above.
+EnvironmentFile=-/etc/ogos/session.env
+
+# -------------------------------------------------------------------------
+# Main process
+# -------------------------------------------------------------------------
+ExecStart=/usr/lib/ogos/wayland-session.sh
+
+# Pre-start: verify GPU and input permissions are correct before launching.
+# This catches misconfiguration early and logs a clear error.
+ExecStartPre=/usr/lib/ogos/preflight-check.sh
+
+# Post-stop: flush shader caches, log session stats, update game library index.
+ExecStopPost=/usr/lib/ogos/session-cleanup.sh
+
+# -------------------------------------------------------------------------
+# Restart policy
+# -------------------------------------------------------------------------
+# Restart on crash (exit code != 0) but NOT on clean exit (user quit game).
+Restart=on-failure
+RestartSec=3s
+
+# Prevent restart storm: if it fails 5 times in 60 seconds, stop retrying
+# and wait for manual intervention (or reboot).
+StartLimitInterval=60s
+StartLimitBurst=5
+
+# On final failure, go to recovery mode
+StartLimitAction=reboot
+
+# -------------------------------------------------------------------------
+# Resource limits
+# -------------------------------------------------------------------------
+# CPU scheduling — give the game session the best CPU access possible.
+# Uncomment to use SCHED_FIFO for the session process itself:
+# CPUSchedulingPolicy=fifo
+# CPUSchedulingPriority=1
+# Double the default cgroup CPU weight (default=100)
+CPUWeight=200
+# Allow child processes (games) to inherit the RT scheduling policy
+CPUSchedulingResetOnFork=no
+
+# I/O — game data reads should not starve (higher than default 100)
+IOWeight=200
+
+# Memory — we do NOT set MemoryMax here. Games need all available RAM.
+# The OOM killer is tuned via /proc/PID/oom_score_adj in wayland-session.sh.
+# Reserve 256 MiB — won't be reclaimed under any memory pressure
+MemoryMin=256M
+# Soft watermark — prefer reclaiming system.slice before touching game.slice
+MemoryLow=1G
+
+# Task limit — enough for a game engine's thread pool (256+ async workers)
+TasksMax=4096
+
+# File descriptor limit — game engines open many files (assets, sockets, etc.)
+LimitNOFILE=524288
+
+# Real-time scheduling: allows up to SCHED_FIFO priority 99 for game threads
+LimitRTPRIO=99
+# No RT time limit — controlled by kernel.sched_rt_runtime_us sysctl instead
+LimitRTTIME=infinity
+
+# Stack size — some game engines use large stacks for scripting VMs
+LimitSTACK=64M
+
+# -------------------------------------------------------------------------
+# Security — minimal but correct for a gaming OS
+# -------------------------------------------------------------------------
+# We are intentionally NOT locking this down as aggressively as a server
+# service would be, because games are sandboxed by Steam/Flatpak separately
+# and need access to a wide range of hardware.
+
+# Allow acquiring real-time scheduling (needed for game audio threads)
+AmbientCapabilities=CAP_SYS_NICE
+
+# Give the process permission to lock memory (PipeWire, GPU buffers)
+# without being root.
+SecureBits=no-setuid-fixup-locked
+
+# The compositor needs device access. Do NOT use PrivateDevices=yes here.
+PrivateDevices=no
+
+# Private /tmp per session — prevents game cache collisions on multi-user
+# systems (though OpenGame OS is single-user, this is good hygiene).
+PrivateTmp=yes
+
+# Protect /usr, /boot, /efi from writes by this service and its children.
+ProtectSystem=strict
+ReadWritePaths=/home/gamer /var/cache/ogos /var/log/ogos /var/lib/ogos /run/user/1000 /tmp
+
+# Protect home directories of OTHER users (we only expose /home/gamer).
+ProtectHome=read-only
+ReadWritePaths=/home/gamer
+
+# Do not let the game session see kernel tunables it shouldn't touch.
+ProtectKernelTunables=yes
+# Some games load kernel modules (e.g., NVIDIA shader cache helper)
+ProtectKernelModules=no
+# Game developers often read dmesg for GPU/driver debugging
+ProtectKernelLogs=no
+# Games use cgroup APIs for thread affinity and scheduling queries
+ProtectControlGroups=no
+# Games should not modify the system clock
+ProtectClock=yes
+ProtectHostname=yes
+
+# Games may need setuid (Steam runtime, wine wineserver) — do not restrict
+NoNewPrivileges=no
+
+# System call filtering — we allow all syscalls that games are known to use.
+# A more restrictive profile is possible but would break many games.
+# SystemCallFilter=@system-service @aio @basic-io @file-system @io-event @ipc @network-io @process @signal
+
+# -------------------------------------------------------------------------
+# Cgroup placement
+# -------------------------------------------------------------------------
+# Place all game session processes in game.slice for unified resource control.
+Slice=game.slice
+
+# -------------------------------------------------------------------------
+# Watchdog
+# -------------------------------------------------------------------------
+# If the compositor hangs (no response) for 30 seconds, systemd kills it
+# and the service restarts. This prevents a frozen screen from requiring
+# a hard reboot.
+WatchdogSec=30s
+# The shell script does not call sd_notify() — no watchdog socket needed
+NotifyAccess=none
+
+# -------------------------------------------------------------------------
+# Kill settings
+# -------------------------------------------------------------------------
+# On stop, send SIGTERM first, then SIGKILL after timeout.
+# The session script traps SIGTERM to do a clean compositor shutdown.
+KillSignal=SIGTERM
+# Kill the entire cgroup: compositor + all running games
+KillMode=control-group
+# 15 seconds to clean up before SIGKILL
+TimeoutStopSec=15s
+
+# -------------------------------------------------------------------------
+# Journal / Logging
+# -------------------------------------------------------------------------
+SyslogIdentifier=ogos-session
+SyslogFacility=user
+# Suppress DEBUG/TRACE in production journals; increase to debug for troubleshooting
+LogLevelMax=info
+
+[Install]
+WantedBy=ogos-core.target
+WantedBy=graphical.target

@@ -1,0 +1,309 @@
+{
+  "_comment": [
+    "OpenGame OS — Vulkan ICD Loader Configuration",
+    "-----------------------------------------------",
+    "This file is NOT a single ICD manifest. It is an OpenGame OS meta-config",
+    "that documents and cross-references every ICD manifest installed on the system.",
+    "The Vulkan loader (libvulkan.so.1) reads individual ICD JSON files from:",
+    "  /usr/share/vulkan/icd.d/",
+    "  /etc/vulkan/icd.d/           (system overrides)",
+    "  $VK_ICD_FILENAMES            (runtime override, colon-separated)",
+    "  $XDG_DATA_DIRS/vulkan/icd.d/ (XDG fallback)",
+    "",
+    "OpenGame OS ships all three vendor ICD manifests under:",
+    "  /usr/share/vulkan/icd.d/",
+    "and selects the active one at runtime via /etc/vulkan/icd.d/ symlinks",
+    "managed by the setup-gpu.sh script.",
+    "",
+    "Vulkan ICD JSON schema version: 1.0.0",
+    "Loader API version: 1.3.x  (Vulkan 1.3 required minimum for OpenGame OS)",
+    "Reference: https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderDriverInterface.md"
+  ],
+
+  "opengame_os_vulkan_config": {
+    "schema_version": "1.0.0",
+    "min_vulkan_api": "1.3.0",
+    "loader_library": "libvulkan.so.1",
+    "icd_search_paths": [
+      "/usr/share/vulkan/icd.d",
+      "/etc/vulkan/icd.d",
+      "/usr/local/share/vulkan/icd.d"
+    ],
+
+    "drivers": {
+
+      "amd_radv": {
+        "_comment": [
+          "RADV — Mesa's open-source Vulkan driver for AMD GCN 1.0+ / RDNA 1/2/3 GPUs.",
+          "Shipped as part of Mesa (mesa-vulkan-drivers package).",
+          "ICD manifest path: /usr/share/vulkan/icd.d/radeon_icd.x86_64.json",
+          "Provides: VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json",
+          "Recommended for all AMD dGPUs on OpenGame OS.",
+          "Required Mesa version: >= 23.0 for full Vulkan 1.3 + VK_EXT_mesh_shader.",
+          "ACO compiler (default since Mesa 20.2) is used — do NOT revert to LLVM backend",
+          "unless debugging shader compilation crashes."
+        ],
+        "icd_manifest": {
+          "file_format_version": "1.0.0",
+          "ICD": {
+            "library_path": "/usr/lib/x86_64-linux-gnu/libvulkan_radeon.so",
+            "library_arch": "64",
+            "api_version": "1.3.255"
+          }
+        },
+        "manifest_install_path": "/usr/share/vulkan/icd.d/radeon_icd.x86_64.json",
+        "32bit_manifest_install_path": "/usr/share/vulkan/icd.d/radeon_icd.i686.json",
+        "32bit_icd": {
+          "file_format_version": "1.0.0",
+          "ICD": {
+            "library_path": "/usr/lib/i386-linux-gnu/libvulkan_radeon.so",
+            "library_arch": "32",
+            "api_version": "1.3.255"
+          }
+        },
+        "env_overrides": {
+          "RADV_PERFTEST": "nggc,rt,sam,ngg_streamout",
+          "RADV_DEBUG": "",
+          "mesa_glthread": "true",
+          "AMD_VULKAN_ICD": "RADV"
+        },
+        "supported_hardware": [
+          "AMD GCN 1.0 (Sea Islands / CIK) — Vulkan 1.0 only, limited",
+          "AMD GCN 2.0 (Volcanic Islands / VI) — Vulkan 1.1",
+          "AMD GCN 3.0/4.0 (Polaris) — Vulkan 1.3",
+          "AMD Vega (GFX9) — Vulkan 1.3 + ray tracing (software)",
+          "AMD RDNA 1.0 (Navi 10/12/14, RX 5000) — Vulkan 1.3 + mesh shaders",
+          "AMD RDNA 2.0 (Navi 21/22/23/24, RX 6000) — Vulkan 1.3 + HW ray tracing",
+          "AMD RDNA 3.0 (Navi 31/32/33, RX 7000) — Vulkan 1.3 + AV1 encode"
+        ],
+        "recommended_extensions": [
+          "VK_EXT_descriptor_indexing",
+          "VK_KHR_timeline_semaphore",
+          "VK_KHR_dynamic_rendering",
+          "VK_EXT_mesh_shader",
+          "VK_KHR_ray_tracing_pipeline",
+          "VK_KHR_ray_query",
+          "VK_EXT_extended_dynamic_state3",
+          "VK_AMD_anti_lag",
+          "VK_EXT_swapchain_maintenance1"
+        ],
+        "dxvk_notes": "DXVK 2.x performs best on RADV. Set DXVK_CONFIG_FILE=/etc/dxvk.conf"
+      },
+
+      "amd_amdvlk": {
+        "_comment": [
+          "AMDVLK — AMD's official open-source Vulkan driver (PAL-based).",
+          "Alternative to RADV. Generally slower for games but may be preferred",
+          "for compute workloads and professional applications.",
+          "NOT the default on OpenGame OS — RADV is preferred for gaming.",
+          "Install separately: amdvlk package from AMD's GitHub releases.",
+          "ICD manifest path: /usr/share/vulkan/icd.d/amd_icd64.json"
+        ],
+        "icd_manifest": {
+          "file_format_version": "1.0.0",
+          "ICD": {
+            "library_path": "/usr/lib/amdvlk64.so",
+            "library_arch": "64",
+            "api_version": "1.3.255"
+          }
+        },
+        "manifest_install_path": "/usr/share/vulkan/icd.d/amd_icd64.json",
+        "enabled_by_default": false,
+        "notes": "To prefer AMDVLK over RADV, set: AMD_VULKAN_ICD=AMDVLK"
+      },
+
+      "nvidia_proprietary": {
+        "_comment": [
+          "NVIDIA Proprietary Vulkan ICD — shipped with the NVIDIA driver package.",
+          "Supports NVIDIA Maxwell (GTX 750+) through Ada Lovelace (RTX 4000).",
+          "Provides full Vulkan 1.3 + ray tracing + DLSS (via VK_NV_* extensions).",
+          "Driver version >= 525.xx required for Vulkan 1.3 on Linux.",
+          "Driver version >= 545.xx required for VK_NV_cooperative_matrix2.",
+          "The ICD is installed by the NVIDIA driver installer at a fixed path.",
+          "OpenGame OS uses nvidia-open kernel modules (open-source) >= 525.xx.",
+          "GBM backend: set GBM_BACKEND=nvidia-drm, __GLX_VENDOR_LIBRARY_NAME=nvidia"
+        ],
+        "icd_manifest": {
+          "file_format_version": "1.0.0",
+          "ICD": {
+            "library_path": "libGLX_nvidia.so.0",
+            "library_arch": "64",
+            "api_version": "1.3.255"
+          }
+        },
+        "manifest_install_path": "/usr/share/vulkan/icd.d/nvidia_icd.json",
+        "32bit_manifest_install_path": "/usr/share/vulkan/icd.d/nvidia_icd32.json",
+        "32bit_icd": {
+          "file_format_version": "1.0.0",
+          "ICD": {
+            "library_path": "libGLX_nvidia.so.0",
+            "library_arch": "32",
+            "api_version": "1.3.255"
+          }
+        },
+        "env_overrides": {
+          "GBM_BACKEND": "nvidia-drm",
+          "__GLX_VENDOR_LIBRARY_NAME": "nvidia",
+          "__GL_GSYNC_ALLOWED": "1",
+          "__GL_VRR_ALLOWED": "1",
+          "NVD_BACKEND": "direct",
+          "LIBVA_DRIVER_NAME": "nvidia",
+          "MOZ_DISABLE_RDD_SANDBOX": "1"
+        },
+        "supported_hardware": [
+          "NVIDIA Maxwell (GTX 750, GTX 900 series) — Vulkan 1.2",
+          "NVIDIA Pascal (GTX 1000 series) — Vulkan 1.3",
+          "NVIDIA Turing (RTX 2000 series) — Vulkan 1.3 + HW ray tracing",
+          "NVIDIA Ampere (RTX 3000 series) — Vulkan 1.3 + ray tracing + AV1 decode",
+          "NVIDIA Ada Lovelace (RTX 4000 series) — Vulkan 1.3 + DLSS 3 + AV1 encode"
+        ],
+        "recommended_extensions": [
+          "VK_NV_ray_tracing",
+          "VK_KHR_ray_tracing_pipeline",
+          "VK_NV_cooperative_matrix",
+          "VK_EXT_mesh_shader",
+          "VK_NV_device_generated_commands",
+          "VK_EXT_full_screen_exclusive",
+          "VK_NV_present_barrier",
+          "VK_KHR_present_id",
+          "VK_KHR_present_wait",
+          "VK_EXT_swapchain_maintenance1"
+        ],
+        "gsync_config": {
+          "enabled": true,
+          "require_g_sync_monitor": false,
+          "allow_vrr": true
+        },
+        "dxvk_notes": "Enable DXVK_ASYNC=0 on NVIDIA — async shader compilation can cause flicker."
+      },
+
+      "intel_anv": {
+        "_comment": [
+          "ANV — Mesa's open-source Vulkan driver for Intel GPUs (Anvil).",
+          "Supports Intel Broadwell (Gen8) through Meteor Lake (Gen14).",
+          "Intel Arc (Alchemist / Xe-HPG) is also supported via intel_icd.",
+          "Primary use: iGPU on handheld gaming PCs (Steam Deck-like devices)",
+          "and Intel Arc dGPUs.",
+          "Required Mesa version: >= 23.0 for full Vulkan 1.3.",
+          "For Intel Arc: also install intel-media-driver for VA-API hardware video."
+        ],
+        "icd_manifest": {
+          "file_format_version": "1.0.0",
+          "ICD": {
+            "library_path": "/usr/lib/x86_64-linux-gnu/libvulkan_intel.so",
+            "library_arch": "64",
+            "api_version": "1.3.255"
+          }
+        },
+        "manifest_install_path": "/usr/share/vulkan/icd.d/intel_icd.x86_64.json",
+        "32bit_manifest_install_path": "/usr/share/vulkan/icd.d/intel_icd.i686.json",
+        "32bit_icd": {
+          "file_format_version": "1.0.0",
+          "ICD": {
+            "library_path": "/usr/lib/i386-linux-gnu/libvulkan_intel.so",
+            "library_arch": "32",
+            "api_version": "1.3.255"
+          }
+        },
+        "env_overrides": {
+          "INTEL_DEBUG": "",
+          "ANV_QUEUE_THREAD_DISABLE": "0",
+          "mesa_glthread": "true",
+          "LIBVA_DRIVER_NAME": "iHD"
+        },
+        "supported_hardware": [
+          "Intel Broadwell (Gen8, Core 5th gen) — Vulkan 1.0",
+          "Intel Skylake (Gen9, Core 6th gen) — Vulkan 1.1",
+          "Intel Kaby/Coffee/Ice Lake (Gen9.5-11) — Vulkan 1.2",
+          "Intel Tiger Lake (Gen12, Core 11th gen) — Vulkan 1.3",
+          "Intel Alder/Raptor Lake (Gen12.2, Core 12th/13th gen) — Vulkan 1.3",
+          "Intel Arc Alchemist (Xe-HPG, Arc A380/A770) — Vulkan 1.3 + ray tracing",
+          "Intel Meteor Lake (Gen14, Core Ultra) — Vulkan 1.3"
+        ],
+        "recommended_extensions": [
+          "VK_EXT_descriptor_indexing",
+          "VK_KHR_timeline_semaphore",
+          "VK_KHR_dynamic_rendering",
+          "VK_EXT_mesh_shader",
+          "VK_KHR_ray_query",
+          "VK_INTEL_performance_query",
+          "VK_EXT_extended_dynamic_state3"
+        ],
+        "handheld_notes": "On handheld devices with Intel iGPU, set INTEL_IDLE_BOOST=1 for latency."
+      }
+    },
+
+    "layer_config": {
+      "_comment": [
+        "Vulkan Explicit Layers — loaded in order, surrounding the ICD.",
+        "Installed under /usr/share/vulkan/explicit_layer.d/",
+        "Enabled at runtime via VK_INSTANCE_LAYERS or VK_LAYER_PATH.",
+        "Production layers shipped by OpenGame OS:"
+      ],
+      "validation_layer": {
+        "name": "VK_LAYER_KHRONOS_validation",
+        "manifest": "/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json",
+        "enabled_in_production": false,
+        "enabled_env": "VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation",
+        "note": "Enable only for game developer debug builds. Never in production gaming."
+      },
+      "fps_monitor_layer": {
+        "name": "VK_LAYER_MANGOHUD_overlay",
+        "manifest": "/usr/share/vulkan/implicit_layer.d/MangoHud.json",
+        "enabled_in_production": true,
+        "toggle_key": "MANGOHUD_TOGGLE=Shift_R+F12",
+        "config": "/etc/MangoHud/MangoHud.conf",
+        "note": "MangoHud overlay for FPS, GPU temp, VRAM, and frame time monitoring."
+      },
+      "gamescope_layer": {
+        "name": "VK_LAYER_FROG_gamescope_wsi",
+        "manifest": "/usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.json",
+        "enabled_in_production": true,
+        "note": "Gamescope WSI layer for resolution scaling and HDR tonemapping."
+      }
+    },
+
+    "portability_layer": {
+      "_comment": "VK_KHR_portability_enumeration for MoltenVK compat — not needed on Linux, disabled.",
+      "enabled": false
+    },
+
+    "runtime_selection": {
+      "_comment": [
+        "OpenGame OS GPU runtime selection logic (implemented in setup-gpu.sh):",
+        "1. Detect GPU vendor via /sys/class/drm/card*/device/vendor (PCI vendor ID).",
+        "2. Symlink the correct ICD manifest into /etc/vulkan/icd.d/.",
+        "3. Export VK_ICD_FILENAMES pointing to /etc/vulkan/icd.d/<vendor>_icd.json.",
+        "4. For hybrid GPU systems (iGPU + dGPU), set VK_ICD_FILENAMES to dGPU ICD first.",
+        "5. DRI_PRIME=1 selects secondary GPU for Mesa drivers.",
+        "Vendor PCI IDs:",
+        "  AMD:    0x1002",
+        "  NVIDIA: 0x10de",
+        "  Intel:  0x8086"
+      ],
+      "vendor_pci_ids": {
+        "amd": "0x1002",
+        "nvidia": "0x10de",
+        "intel": "0x8086"
+      },
+      "hybrid_gpu_policy": "prefer_dgpu",
+      "dgpu_env_var": "DRI_PRIME",
+      "dgpu_env_value": "1"
+    },
+
+    "dxvk_integration": {
+      "_comment": [
+        "DXVK translates Direct3D 9/10/11 to Vulkan at the API level.",
+        "VKD3D-Proton translates Direct3D 12 to Vulkan.",
+        "Both are preinstalled in OpenGame OS and activated via Steam Play / Proton.",
+        "DXVK state cache is stored per-game in ~/.cache/dxvk/.",
+        "Shader pre-compilation (DXVK_STATE_CACHE=1) reduces stuttering."
+      ],
+      "dxvk_version": "2.3+",
+      "vkd3d_proton_version": "2.11+",
+      "state_cache_dir": "~/.cache/dxvk",
+      "async_pipelines": false,
+      "hud": "DXVK_HUD=fps,frametimes,gpuload"
+    }
+  }
+}

@@ -1,0 +1,169 @@
+# =============================================================================
+# OpenGame OS — Live Mode Setup Service
+# File: /etc/systemd/system/ogos-live.service
+#
+# Runs ogos-live-setup.sh exactly once at first boot when the system starts
+# in live mode (the ConditionKernelCommandLine guard prevents it from running
+# on a normal installed system).
+#
+# Ordering rationale:
+#   - After network.target: the launcher may fetch metadata on first run;
+#     the installer needs networking to check for updates.
+#   - After display-manager.service: the setup script needs :0 to exist
+#     before it can disable DPMS or launch the graphical installer.
+#   - After ogos-audio.service: audio tuning should already be in place
+#     before the gaming launcher starts.
+#   - Before ogos-game-session.service: we must write live-mode.json and
+#     the user environment BEFORE the launcher reads them.
+#
+# Installation:
+#   sudo cp ogos-live.service /etc/systemd/system/
+#   sudo chmod 644 /etc/systemd/system/ogos-live.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable ogos-live.service
+#
+# Manual test run:
+#   sudo systemctl start ogos-live.service
+#   journalctl -u ogos-live.service -f
+#
+# To re-run setup (e.g. for testing), remove the stamp and restart:
+#   sudo rm -f /var/lib/ogos-live/.setup-done
+#   sudo systemctl restart ogos-live.service
+# =============================================================================
+
+[Unit]
+Description=OpenGame OS Live Mode Setup
+Documentation=https://github.com/opengame-os/opengame-os/wiki/Live-Mode
+
+# -------------------------------------------------------------------------
+# Activation condition — this service is a no-op on installed systems.
+# The script also checks /proc/cmdline itself, but this guard prevents
+# the unit from even starting on non-live boots.
+# -------------------------------------------------------------------------
+ConditionKernelCommandLine=boot=live
+
+# -------------------------------------------------------------------------
+# Ordering
+# -------------------------------------------------------------------------
+# Must come after basic system initialisation
+After=sysinit.target
+After=basic.target
+After=local-fs.target
+After=network.target
+
+# Display manager (LightDM / SDDM / GDM) must be up so we can send
+# commands to :0 (DPMS, xset) and launch the graphical installer
+After=display-manager.service
+
+# Audio stack must be ready before the live launcher starts
+After=ogos-audio.service
+
+# We must finish BEFORE the game session reads our config files
+Before=ogos-game-session.service
+
+# -------------------------------------------------------------------------
+# Dependencies (soft — degraded boot still proceeds)
+# -------------------------------------------------------------------------
+# We want the display manager but don't hard-require it — the rest of setup
+# can run fine without it and the installer launch will wait up to 30 s.
+Wants=network.target
+Wants=display-manager.service
+Wants=ogos-audio.service
+
+# -------------------------------------------------------------------------
+# Conflict / isolation
+# -------------------------------------------------------------------------
+# This unit must never run during rescue or emergency mode
+Conflicts=rescue.service
+Conflicts=rescue.target
+Conflicts=emergency.target
+Conflicts=emergency.service
+
+[Service]
+# -------------------------------------------------------------------------
+# Service type
+# -------------------------------------------------------------------------
+# oneshot: ExecStart runs to completion and the service is considered
+# "active" (green) afterwards thanks to RemainAfterExit=yes. This lets
+# other units use "After=ogos-live.service" to wait for setup to finish.
+Type=oneshot
+RemainAfterExit=yes
+
+# -------------------------------------------------------------------------
+# Main process
+# -------------------------------------------------------------------------
+ExecStart=/opt/ogos-services/live/ogos-live-setup.sh
+
+# -------------------------------------------------------------------------
+# Identity
+# -------------------------------------------------------------------------
+# The script itself runs as root (it needs to write sysctl values, chown
+# files, create the live user). It calls "sudo -u gamer" internally for
+# any operations that must be owned by the live user.
+User=root
+Group=root
+
+# -------------------------------------------------------------------------
+# Environment
+# -------------------------------------------------------------------------
+# Clean, minimal environment — the script sets anything it needs itself
+Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="LANG=en_US.UTF-8"
+Environment="HOME=/root"
+
+# -------------------------------------------------------------------------
+# Timeouts
+# -------------------------------------------------------------------------
+# Give the script up to 5 minutes. In practice it runs in under 5 seconds,
+# but we allow extra time in case it needs to wait for the display server
+# (up to 30 s internally) or if the target system is slow.
+TimeoutStartSec=300
+
+# -------------------------------------------------------------------------
+# Restart policy
+# -------------------------------------------------------------------------
+# Do NOT restart on failure — a failed live setup should not loop endlessly
+# at boot. The user will see an error via the journal.
+Restart=no
+
+# -------------------------------------------------------------------------
+# Logging
+# -------------------------------------------------------------------------
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ogos-live-setup
+
+# -------------------------------------------------------------------------
+# Security hardening
+# -------------------------------------------------------------------------
+# We can't use full sandbox hardening here because the script needs to write
+# to sysctl paths, /proc, /sys, and the live user's home directory.
+# The hardening below is the maximum compatible with those requirements.
+
+# Prevent the script from modifying kernel tunables we don't need to touch
+# (we explicitly write to /proc/sys/* so ProtectKernelTunables must be off)
+ProtectKernelTunables=no
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=no
+
+# Protect the install from accidental damage
+ProtectSystem=no
+ProtectHome=no
+
+# The live setup is a trusted service — allow acquiring capabilities as needed
+NoNewPrivileges=no
+
+# -------------------------------------------------------------------------
+# Resource limits
+# -------------------------------------------------------------------------
+# The setup script is lightweight — no special resource limits needed
+Nice=-5
+TasksMax=64
+LimitNOFILE=65536
+
+[Install]
+# Pull in automatically when the system reaches multi-user.target on a
+# live boot (ConditionKernelCommandLine stops it on installed systems)
+WantedBy=multi-user.target

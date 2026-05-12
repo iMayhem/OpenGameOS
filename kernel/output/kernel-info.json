@@ -1,0 +1,76 @@
+{
+  "version": "6.12.87",
+  "localversion": "-ogos-x86_64",
+  "full_version": "6.12.87-ogos-x86_64",
+  "build_date": "2026-05-10",
+  "build_host": "sujeet@sujeet-latitude5480",
+  "build_number": 1,
+  "compiler": "gcc (Ubuntu 15.2.0-4ubuntu4) 15.2.0",
+  "patches": [
+    "bore-5.x",
+    "bore-smt"
+  ],
+  "patch_details": {
+    "bore-5.x": {
+      "name": "BORE Scheduler 5.x",
+      "description": "Burst-Oriented Response Enhancer — adds per-task burstiness scoring to CFS for reduced gaming latency",
+      "upstream": "https://github.com/firelzrd/bore-scheduler",
+      "base": "linux-6.12.87"
+    },
+    "bore-smt": {
+      "name": "SMT Idle Core Preference",
+      "description": "Prefers idle physical cores over SMT siblings when waking latency-sensitive tasks",
+      "base": "linux-6.12.87"
+    }
+  },
+  "arch": "x86_64",
+  "bzimage": "bzImage-6.12.87-ogos-x86_64",
+  "bzimage_size_bytes": 12235776,
+  "system_map": "System.map-6.12.87-ogos-x86_64",
+  "config": "ogos-x86_64.config.final",
+  "modules_dir": "modules-6.12.87",
+  "build_type": "monolithic",
+  "loadable_modules": 0,
+  "key_features": {
+    "scheduler": "BORE (Burst-Oriented Response Enhancer)",
+    "hz": 1000,
+    "preemption": "PREEMPT_DYNAMIC",
+    "gpu": [
+      "AMDGPU",
+      "i915",
+      "Nouveau"
+    ],
+    "audio": "HDA Intel",
+    "controllers": [
+      "XPAD",
+      "HID_STEAM"
+    ],
+    "hugepages": true,
+    "kvm": true,
+    "bbr": true,
+    "vfio": true,
+    "btrfs": true,
+    "ext4": true,
+    "xfs": true,
+    "ntfs3": true,
+    "usb_xhci": true,
+    "thunderbolt": true,
+    "bluetooth": true,
+    "apparmor": true,
+    "zstd_compression": true
+  },
+  "config_highlights": {
+    "CONFIG_SCHED_BORE": "y",
+    "CONFIG_HZ_1000": "y",
+    "CONFIG_PREEMPT_DYNAMIC": "y",
+    "CONFIG_KVM": "y",
+    "CONFIG_HID_STEAM": "y",
+    "CONFIG_VFIO": "y",
+    "CONFIG_TCP_CONG_BBR": "y",
+    "CONFIG_LOCALVERSION": "-ogos-x86_64",
+    "CONFIG_DEFAULT_HOSTNAME": "ogos"
+  },
+  "cmdline_recommended": "quiet splash loglevel=3 apparmor=1 security=apparmor transparent_hugepage=madvise threadirqs preempt=full mitigations=auto",
+  "boot_protocol": "2.15",
+  "max_cmdline_bytes": 2047
+}
